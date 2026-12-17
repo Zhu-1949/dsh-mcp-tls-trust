@@ -1,0 +1,11 @@
+# dsh-mcp-tls-trust bundle patch: inserts this plugin's own row.
+# Configure trusted certificate files by overriding the row config in your profile:
+#   - id: mcp-tls-trust
+#     config:
+#       certificates:
+#         - /absolute/path/to/server.crt
+- insert:
+    - id: mcp-tls-trust
+      name: 'dsh-mcp-tls-trust'
+      config:
+        certificates: []
