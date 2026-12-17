@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MCP TLS 证书信任",
-    "description": "为 DSH 的 HTTPS 与 MCP 连接追加信任指定的 PEM 证书（例如内网自签证书），不关闭证书校验。在插件配置的 certificates 里填证书文件的绝对路径列表后生效；仅作用于当前 DSH 进程，重启后自动再次注入，证书到期或更换后替换文件并重载插件。"
+    "description": "为 DSH 的 HTTPS 与 MCP 连接追加信任指定的 PEM 证书（config.certificates，绝对路径列表）；或在完全可信的内网直接开启 config.insecureSkipVerify: true 跳过证书校验（无需任何证书文件，有中间人风险）。两种模式可单独或同时使用，仅作用于当前 DSH 进程，禁用插件即恢复默认校验。默认两项均为空/关闭，不做任何改动。"
   }
 }

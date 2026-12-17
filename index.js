@@ -1,9 +1,12 @@
 /**
- * dsh-mcp-tls-trust — 为 DeepSeek Harness 追加信任指定的 PEM 证书（如内网 HTTPS / MCP 服务证书）。
+ * dsh-mcp-tls-trust — 让 DeepSeek Harness 信任内网 HTTPS / MCP 服务。
  *
- * 做法：apply 时读取 `config.certificates` 里的每个 PEM 文件，校验每张证书后用
- * `tls.setDefaultCACertificates([...existing, ...pem])` 追加进当前进程的默认 CA 列表。
- * 只追加、不关闭证书校验（不设置 NODE_TLS_REJECT_UNAUTHORIZED，也不改任何 fetch 实现）。
+ * 两种模式（可单独使用，也可同时开启）：
+ *   1. certificates: [...] —— 追加信任指定的 PEM 证书（推荐，不关闭校验）。apply 时读取每个 PEM
+ *      文件并校验，用 `tls.setDefaultCACertificates([...existing, ...pem])` 追加进默认 CA 列表。
+ *   2. insecureSkipVerify: true —— 完全不校验证书（省事，但有中间人风险，仅限可信内网）。
+ *      运行时设置 NODE_TLS_REJECT_UNAUTHORIZED=0，无需导出或指定任何证书；禁用插件即恢复。
+ * 空配置时两种模式都不启用，什么都不改。
  *
  * 生效范围与代价：
  *   - 对整个 DSH 进程的 Node 默认 TLS 栈生效（包括 MCP 连接器的连接验证、tools/list 与工具调用）；
@@ -122,9 +125,33 @@ function describe(c) {
 }
 
 /**
+ * 开启跳过 TLS 证书校验（insecureSkipVerify）。
+ * 通过运行时设置 NODE_TLS_REJECT_UNAUTHORIZED=0 实现：Node 的 https / tls / 内置 fetch（undici）会接受任意证书，
+ * 包括 CA:FALSE 的自签站点证书，无需指定证书；Electron/BoringSSL 宿主同样生效（已实测）。
+ * 卸载 / 禁用 / 重载时恢复变量原值。
+ * @param {any} ctx DSH Host 插件上下文
+ */
+export function applyInsecureSkipVerify(ctx) {
+  ctx.effect(() => {
+    const before = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+    const msg =
+      '[dsh-mcp-tls-trust] insecureSkipVerify 已开启：本 DSH 进程的所有 HTTPS / MCP 连接将跳过证书校验，' +
+      '存在中间人攻击风险，仅应在完全可信的内网环境使用；禁用插件或修改配置即可恢复校验'
+    if (typeof ctx.logger?.warn === 'function') ctx.logger.warn(msg)
+    else ctx.logger?.info?.(msg)
+    return () => {
+      if (before === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = before
+      ctx.logger?.info?.('[dsh-mcp-tls-trust] 已关闭 insecureSkipVerify，TLS 证书校验恢复')
+    }
+  })
+}
+
+/**
  * 插件入口。
  * @param {any} ctx DSH Host 插件上下文
- * @param {{ certificates?: string[] }} config 插件配置
+ * @param {{ certificates?: string[], insecureSkipVerify?: boolean }} config 插件配置
  */
 export function apply(ctx, config) {
   if (typeof tls.getCACertificates !== 'function' || typeof tls.setDefaultCACertificates !== 'function') {
@@ -132,10 +159,17 @@ export function apply(ctx, config) {
       '[dsh-mcp-tls-trust] 当前 Node.js 运行时不支持 tls.setDefaultCACertificates / tls.getCACertificates（需要 Node.js 24+）',
     )
   }
+  const insecure = config?.insecureSkipVerify
+  if (insecure !== undefined && typeof insecure !== 'boolean') {
+    throw new Error('[dsh-mcp-tls-trust] insecureSkipVerify 必须是布尔值（true / false），当前为: ' + JSON.stringify(insecure))
+  }
+  if (insecure === true) applyInsecureSkipVerify(ctx)
   const files = Array.isArray(config?.certificates) ? config.certificates : []
   const certs = loadCertificates(files)
   if (certs.length === 0) {
-    ctx.logger?.info?.('[dsh-mcp-tls-trust] 未配置 certificates，不追加任何证书，默认 CA 列表未改动')
+    if (insecure !== true) {
+      ctx.logger?.info?.('[dsh-mcp-tls-trust] 未配置 certificates / insecureSkipVerify，不追加任何证书，默认 CA 列表未改动')
+    }
     return
   }
   const boringSSL = isBoringSSL()
@@ -148,7 +182,8 @@ export function apply(ctx, config) {
       '。请改为配置签发它的根 CA / 中间 CA，或在生成自签证书时加上 ' +
       'basicConstraints=critical,CA:TRUE 与 keyUsage=critical,keyCertSign,cRLSign。'
     if (usable.length === 0) throw new Error(msg)
-    ;(ctx.logger?.warn ?? ctx.logger?.info)?.(msg)
+    if (typeof ctx.logger?.warn === 'function') ctx.logger.warn(msg)
+    else ctx.logger?.info?.(msg)
   }
   const added = [...new Set(usable.map((c) => c.pem))]
 

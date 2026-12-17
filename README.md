@@ -1,6 +1,13 @@
 # dsh-mcp-tls-trust
 
-DeepSeek Harness（DSH）Host 插件：为 DSH 的 HTTPS 与 MCP 连接**追加信任**指定的 PEM 证书（典型场景：内网 HTTPS 服务，例如自建 insight3 的 `/api/mcp`），**不关闭证书校验**。
+DeepSeek Harness（DSH）Host 插件：让 DSH 的 HTTPS 与 MCP 连接能连上证书不受系统信任的内网服务（典型场景：自建 insight3 的 `/api/mcp` 自签 HTTPS）。提供两种模式，可单独或同时使用：
+
+| 模式 | 配置 | 适用场景 |
+| --- | --- | --- |
+| **跳过证书校验**（省事） | `insecureSkipVerify: true` | 完全可信的内网，不想导出/指定任何证书文件 |
+| **追加信任证书**（更安全） | `certificates: [/abs/path/ca.crt]` | 有可用的根 CA / 中间 CA（`CA:TRUE`）时推荐 |
+
+默认两项都不开启，不做任何改动。禁用插件即恢复默认校验。
 
 ## 解决什么问题
 
@@ -10,7 +17,36 @@ DSH 的 MCP 连接器（`dsh-mcp-connector`）的连接验证、`tools/list` 与
 
 实际原因是 `fetch` 返回 `DEPTH_ZERO_SELF_SIGNED_CERT` / `UNABLE_TO_VERIFY_LEAF_SIGNATURE`（证书链不被信任），连接器把这类错误统一归类为 TLS 错误。本插件把指定证书追加进 Node 当前进程的默认 CA 列表（`tls.setDefaultCACertificates`），让所配置的信任锚签发的服务证书能通过校验。
 
-## 重要限制：DSH 桌面端是 BoringSSL，只接受 CA:TRUE 的信任锚
+## 模式一：跳过证书校验（`insecureSkipVerify`）—— 无需指定任何证书
+
+在 profile 的 `cordis.patch.yml` 里覆盖本插件行：
+
+```yaml
+- id: mcp-tls-trust
+  config:
+    certificates: []
+    insecureSkipVerify: true
+```
+
+等价于在 DSH 进程内设置 `NODE_TLS_REJECT_UNAUTHORIZED=0`：Node 的 `https` / `tls` / 内置 `fetch`（undici）不再校验证书，自签站点证书（包括 `CA:FALSE` 的）直接放行，**不需要导出或提供任何证书文件**。DSH 桌面端（Electron/BoringSSL）已实测生效：`fetch` 对本机自签 HTTPS 返回 200。
+
+- 生效范围：**整个 DSH 进程**的所有 HTTPS / MCP 连接（不仅是当前这个连接），且只对 `apply` / 重载之后**新建**的 TLS 连接生效（已建立的 keep-alive 连接需要重连一次）。
+- 风险：关闭了证书校验后，进程内任何 HTTPS 请求都可能被中间人拦截/伪造，Node 会打印 `Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' ...`。**仅应在完全可信的内网使用**；能拿到 `CA:TRUE` 的根 CA 时优先用 `certificates` 模式。
+- 关闭方式：把 `insecureSkipVerify` 改为 `false`（或删掉该行）并重载插件/重启 DSH；清理函数会把 `NODE_TLS_REJECT_UNAUTHORIZED` 恢复为加载前的值（原本没有则删除）。
+- 两种模式可以同时配置：`insecureSkipVerify: true` 时证书校验已整体关闭，`certificates` 的追加可信列表不再有实际意义但不会报错。
+
+## 模式二：追加信任指定证书（`certificates`）
+
+在 profile 的 `cordis.patch.yml` 里覆盖本插件行：
+
+```yaml
+- id: mcp-tls-trust
+  config:
+    certificates:
+      - /absolute/path/to/ca.crt
+```
+
+### 重要限制：DSH 桌面端是 BoringSSL，只接受 CA:TRUE 的信任锚
 
 DSH 桌面端宿主运行在 Electron 的 TLS 栈上（`process.versions.openssl` 为 `0.0.0`，即 BoringSSL），而不是纯 Node.js 的 OpenSSL。实测（Electron 44 / Node 24.22）：
 
@@ -56,7 +92,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 825 -sha256 \
 
 ## 行为与限制
 
-- **只追加、不关闭校验**：不设置 `NODE_TLS_REJECT_UNAUTHORIZED`，不替换 `fetch`，不改连接器代码；不信任未被配置的证书。
+- **`certificates` 模式只追加、不关闭校验**：不设置 `NODE_TLS_REJECT_UNAUTHORIZED`，不替换 `fetch`，不改连接器代码；不信任未被配置的证书。
+- **`insecureSkipVerify` 模式会关闭校验**：设置 `NODE_TLS_REJECT_UNAUTHORIZED=0`，卸载/禁用时恢复原值。
 - **生效范围**：DSH 进程内的 Node 默认 TLS 栈，只对加载/重载之后新建的 TLS 连接生效（MCP 连接需要重连一次才会用到新的信任列表）。
 - **不写系统信任库**：仅当前 DSH 进程；DSH 退出后失效，重启后由插件重新注入。
 - **证书管理**：证书到期或更换后，替换证书文件内容并重载插件（修改配置行或重启 DSH）即可。
@@ -76,11 +113,19 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 825 -sha256 \
 { "action": "install_bundle", "target": "/Users/you/dsh-mcp-tls-trust" }
 ```
 
-### 方式二：配置证书
+### 方式二：配置模式
 
-默认安装后 `certificates` 为空，不会改动任何东西。在 profile 的 `cordis.patch.yml`（如 `~/.dsh/profiles/desktop/cordis.patch.yml`）里覆盖本插件行的配置：
+默认安装后 `certificates` 为空、`insecureSkipVerify` 为 `false`，不会改动任何东西。在 profile 的 `cordis.patch.yml`（如 `~/.dsh/profiles/desktop/cordis.patch.yml`）里覆盖本插件行的配置，二选一：
 
 ```yaml
+# 模式一：跳过校验（不需要证书文件）
+- id: mcp-tls-trust
+  config:
+    insecureSkipVerify: true
+```
+
+```yaml
+# 模式二：追加信任证书（推荐；需 CA:TRUE）
 - id: mcp-tls-trust
   config:
     certificates:
@@ -89,7 +134,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 825 -sha256 \
 
 > 请以 **`- id:` 覆盖行**的方式写，不要直接改插件包内的 `cordis.patch.yml`；DSH 的 profile 配置由应用管理。用 `plugin_manager` 的 `set_plugin`（`enabled: true`）或重启 DSH 让新配置重载。
 
-### 获取服务端证书
+### 获取服务端证书（仅 `certificates` 模式需要）
 
 ```bash
 # 从服务端导出（忽略校验仅用于取出证书本身；校验由 DSH 客户端完成）
@@ -117,7 +162,7 @@ openssl s_client -connect 192.168.231.85:8001 -showcerts </dev/null 2>/dev/null 
 node --test test/*.test.mjs
 ```
 
-测试覆盖：未配置时不改动默认 CA、非法路径/非 PEM 报错、多证书去重、追加后 `fetch` 与 `tls.connect` 可连接自签 CA 签发的 HTTPS、卸载后恢复原 CA 且新连接重新被拒绝、BoringSSL 下 `CA:FALSE` 自签证书被拒绝而 `CA:TRUE` 根证书可用。
+测试覆盖：未配置时不做任何改动、非法路径/非 PEM 报错、多证书去重、追加后 `fetch` 与 `tls.connect` 可连接自签 CA 签发的 HTTPS、卸载后恢复原 CA 且新连接重新被拒绝、BoringSSL 下 `CA:FALSE` 自签证书被拒绝而 `CA:TRUE` 根证书可用、`insecureSkipVerify: true` 跳过校验且卸载后恢复、非布尔值报错。
 
 ## License
 

@@ -1,6 +1,13 @@
 # dsh-mcp-tls-trust
 
-A DeepSeek Harness (DSH) host plugin that adds trust for PEM certificates used by DSH HTTPS and MCP connections (for example an intranet insight3 `/api/mcp` endpoint) **without disabling certificate verification**.
+A DeepSeek Harness (DSH) host plugin that lets DSH HTTPS and MCP connections reach intranet services whose certificates are not system-trusted (for example a self-signed insight3 `/api/mcp`). Two modes, usable alone or together:
+
+| Mode | Config | When |
+| --- | --- | --- |
+| **Skip certificate verification** (easy) | `insecureSkipVerify: true` | Fully trusted intranet; no certificate files to export or point at |
+| **Trust extra certificates** (safer) | `certificates: [/abs/path/ca.crt]` | You have a root/intermediate CA (`CA:TRUE`) — recommended |
+
+Both are off by default and nothing is changed until configured. Disabling the plugin restores default verification.
 
 ## What it fixes
 
@@ -10,7 +17,34 @@ DSH's MCP connector (`dsh-mcp-connector`) validates connections and runs `tools/
 
 The real error is `DEPTH_ZERO_SELF_SIGNED_CERT` / `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, which the connector classifies as a generic TLS error. This plugin appends the configured certificates to the process's default CA list (`tls.setDefaultCACertificates`) so server certificates issued by those anchors pass verification.
 
-## Important limitation: DSH desktop uses BoringSSL and only CA:TRUE anchors
+## Mode 1: skip certificate verification (`insecureSkipVerify`) — no certificate files needed
+
+Override the plugin row in the profile `cordis.patch.yml`:
+
+```yaml
+- id: mcp-tls-trust
+  config:
+    certificates: []
+    insecureSkipVerify: true
+```
+
+This sets `NODE_TLS_REJECT_UNAUTHORIZED=0` inside the DSH process: `https` / `tls` / built-in `fetch` (undici) stop verifying certificates, so self-signed leaves (including `CA:FALSE`) are accepted and **no certificate file needs to be exported or configured**. Verified on the DSH desktop host (Electron/BoringSSL): `fetch` against a local self-signed HTTPS service returns 200.
+
+- Scope: **all HTTPS / MCP connections of the whole DSH process**, and only new TLS connections opened after `apply`/reload (existing keep-alive connections need a reconnect).
+- Risk: with verification off, any HTTPS request in the process can be intercepted or impersonated; Node prints `Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' ...`. **Use only on a fully trusted intranet**; prefer the `certificates` mode when a `CA:TRUE` root CA is available.
+- To turn it off: set `insecureSkipVerify` to `false` (or remove the row) and reload the plugin / restart DSH; cleanup restores `NODE_TLS_REJECT_UNAUTHORIZED` to its pre-load value (deleted if it was unset).
+- Both modes may be configured together; with `insecureSkipVerify: true` verification is already off, so the certificates list is harmless but has no practical effect.
+
+## Mode 2: trust extra certificates (`certificates`)
+
+```yaml
+- id: mcp-tls-trust
+  config:
+    certificates:
+      - /absolute/path/to/ca.crt
+```
+
+### Important limitation: DSH desktop uses BoringSSL and only CA:TRUE anchors
 
 The DSH desktop host runs on Electron's TLS stack (`process.versions.openssl === '0.0.0'`, BoringSSL), not plain Node/OpenSSL. Verified on Electron 44 / Node 24.22:
 
@@ -52,7 +86,8 @@ Then configure the absolute path of `server.crt`. Option C: switch to a publicly
 
 ## Behavior and limits
 
-- **Append only, never disable verification**: does not set `NODE_TLS_REJECT_UNAUTHORIZED`, does not replace `fetch`, does not patch the connector; unconfigured certificates stay untrusted.
+- **`certificates` mode appends only and never disables verification**: does not set `NODE_TLS_REJECT_UNAUTHORIZED`, does not replace `fetch`, does not patch the connector; unconfigured certificates stay untrusted.
+- **`insecureSkipVerify` mode does disable verification**: sets `NODE_TLS_REJECT_UNAUTHORIZED=0`; restoring on dispose/disable.
 - **Scope**: the DSH process's Node default TLS stack, only for new TLS connections opened after load/reload (reconnect the MCP connection once).
 - **No OS trust store writes**: process-local; gone when DSH exits, re-applied at next start from the persisted profile config.
 - **Rotation**: replace the certificate file contents and reload the plugin (edit the config row or restart DSH).
@@ -70,11 +105,19 @@ Then configure the absolute path of `server.crt`. Option C: switch to a publicly
 { "action": "install_bundle", "target": "/Users/you/dsh-mcp-tls-trust" }
 ```
 
-### Option 2: Configure certificates
+### Option 2: Configure a mode
 
-After install, `certificates` is empty and nothing changes. Override the plugin row in the profile's `cordis.patch.yml` (e.g. `~/.dsh/profiles/desktop/cordis.patch.yml`):
+After install, `certificates` is empty and `insecureSkipVerify` is `false`; nothing changes. Override the plugin row in the profile's `cordis.patch.yml` (e.g. `~/.dsh/profiles/desktop/cordis.patch.yml`), pick one:
 
 ```yaml
+# Mode 1: skip verification (no certificate file needed)
+- id: mcp-tls-trust
+  config:
+    insecureSkipVerify: true
+```
+
+```yaml
+# Mode 2: trust extra certificates (recommended; requires CA:TRUE)
 - id: mcp-tls-trust
   config:
     certificates:
@@ -83,7 +126,7 @@ After install, `certificates` is empty and nothing changes. Override the plugin 
 
 > Use an override row keyed by `- id:`; do not edit the package's own `cordis.patch.yml`. Profile configuration is managed by the app. Reload by calling `plugin_manager` `set_plugin` (`enabled: true`) or restarting DSH.
 
-### Getting the server certificate
+### Getting the server certificate (only needed in `certificates` mode)
 
 ```bash
 # For inspection only: skip verification to fetch the certificate itself; DSH verifies on connect.
@@ -111,7 +154,7 @@ Requires Node.js 24+ and the `openssl` CLI (tests generate temporary certificate
 node --test test/*.test.mjs
 ```
 
-Covered: empty config leaves default CAs unchanged; invalid path/non-PEM errors; dedupe; fetch and tls.connect work against a server issued by the added CA; unloading restores the original CA list and new connections are rejected again; `CA:FALSE` self-signed leaves are rejected on BoringSSL while a `CA:TRUE` root is usable.
+Covered: empty config changes nothing; invalid path/non-PEM errors; dedupe; fetch and tls.connect work against a server issued by the added CA; unloading restores the original CA list and new connections are rejected again; `CA:FALSE` self-signed leaves are rejected on BoringSSL while a `CA:TRUE` root is usable; `insecureSkipVerify: true` skips verification and restores on dispose; non-boolean throws.
 
 ## License
 

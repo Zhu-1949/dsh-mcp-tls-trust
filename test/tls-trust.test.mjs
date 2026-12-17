@@ -9,7 +9,16 @@ import { join } from 'node:path'
 import https from 'node:https'
 import tls from 'node:tls'
 import { X509Certificate } from 'node:crypto'
-import { apply, loadCertificates, mergeCertificates, partitionTrustAnchors, isBoringSSL } from '../index.js'
+import { apply, loadCertificates, mergeCertificates, partitionTrustAnchors, isBoringSSL, applyInsecureSkipVerify } from '../index.js'
+
+// 测试进程可能继承宿主的 NODE_TLS_REJECT_UNAUTHORIZED=0（插件开启跳过校验时），
+// 这里先清掉，保证“未配置时不校验证书”的断言测的是插件本身的行为。
+const ambientTlsReject = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+process.on('exit', () => {
+  if (ambientTlsReject === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+  else process.env.NODE_TLS_REJECT_UNAUTHORIZED = ambientTlsReject
+})
 
 const defaultCAs = () => tls.getCACertificates('default')
 
@@ -27,10 +36,12 @@ function makeCert(dir, name) {
 function makeCtx() {
   const disposers = []
   const infos = []
+  const warns = []
   return {
     disposers,
     infos,
-    logger: { info: (m) => infos.push(m) },
+    warns,
+    logger: { info: (m) => infos.push(m), warn: (m) => warns.push(m) },
     effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
   }
 }
@@ -169,6 +180,68 @@ test('BoringSSL 下 CA:FALSE 的自签站点证书被拒绝，CA:TRUE 根证书�
     assert.equal(onOpenSSL.rejected.length, 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('insecureSkipVerify: true 跳过证书校验（接受 CA:FALSE 自签站点证书），卸载后恢复校验', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-tls-trust-'))
+  const orig = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+  let server
+  let ctx
+  try {
+    const c = makeCert(dir, 'insecure-leaf')
+    server = https.createServer({ key: readFileSync(c.key), cert: c.pem }, (req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    const port = server.address().port
+
+    // 未开启前，自签站点证书被拒绝
+    await assert.rejects(fetch('https://127.0.0.1:' + port + '/'), (err) => {
+      assert.match(String(err.cause?.code || err.message), /SELF_SIGNED|DEPTH_ZERO|UNABLE_TO_VERIFY/)
+      return true
+    })
+
+    ctx = makeCtx()
+    apply(ctx, { insecureSkipVerify: true })
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, '0')
+    const res = await fetch('https://127.0.0.1:' + port + '/', { dispatcher: undefined })
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { ok: true })
+    assert.ok(ctx.warns.some((m) => m.includes('insecureSkipVerify 已开启')))
+
+    // 卸载后恢复校验：新连接（不复用 keep-alive）重新被拒绝
+    ctx.disposers.splice(0).forEach((d) => d())
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, orig)
+    const after = await probe(port)
+    assert.equal(after.ok, false)
+    assert.match(String(after.code || after.message), /SELF_SIGNED|DEPTH_ZERO|UNABLE_TO_VERIFY/)
+  } finally {
+    if (ctx) ctx.disposers.splice(0).forEach((d) => d())
+    if (orig === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = orig
+    if (server) await new Promise((r) => server.close(r))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('insecureSkipVerify 非布尔值在加载阶段明确报错', () => {
+  const ctx = makeCtx()
+  assert.throws(() => apply(ctx, { insecureSkipVerify: 'yes' }), /布尔值/)
+  assert.throws(() => apply(ctx, { insecureSkipVerify: 1 }), /布尔值/)
+})
+
+test('未开启 insecureSkipVerify 时不设置环境变量', () => {
+  const orig = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+  delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+  try {
+    apply(makeCtx(), {})
+    apply(makeCtx(), { insecureSkipVerify: false })
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, undefined)
+  } finally {
+    if (orig === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = orig
   }
 })
 

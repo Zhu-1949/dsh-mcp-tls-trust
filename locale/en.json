@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MCP TLS certificate trust",
-    "description": "Adds PEM certificates (for example a self-signed intranet certificate) to DSH's default TLS trust store for HTTPS and MCP connections without disabling certificate verification. List absolute certificate file paths in the plugin's certificates config. Applies only to the current DSH process and is applied again on restart; after the certificate is renewed, replace the file and reload the plugin."
+    "description": "Add extra PEM certificates (config.certificates, absolute paths) to DSH's default TLS trust store for HTTPS and MCP connections; or set config.insecureSkipVerify: true on a fully trusted intranet to skip certificate verification entirely (no certificate files needed; MITM risk). The two modes can be used alone or together, apply only to the current DSH process, and are undone when the plugin is disabled. Both are off by default."
   }
 }

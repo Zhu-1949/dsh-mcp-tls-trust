@@ -1,7 +1,7 @@
 {
   "name": "dsh-mcp-tls-trust",
-  "version": "1.0.0",
-  "description": "Trust additional PEM TLS certificates for DeepSeek Harness HTTPS and MCP connections without disabling certificate verification.",
+  "version": "1.1.0",
+  "description": "Trust additional PEM TLS certificates for DeepSeek Harness HTTPS and MCP connections, or opt in to skip certificate verification for trusted intranets.",
   "type": "module",
   "license": "MIT",
   "author": "Zhu-1949",
@@ -12,7 +12,9 @@
     "mcp",
     "tls",
     "ca",
-    "certificate"
+    "certificate",
+    "self-signed",
+    "skip-verify"
   ],
   "homepage": "https://github.com/Zhu-1949/dsh-mcp-tls-trust#readme",
   "repository": {
