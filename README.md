@@ -100,6 +100,12 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 825 -sha256 \
 - **不导出 Config schema**：插件零依赖，配置由 profile 中的插件行 `config.certificates` 传入；路径必须是绝对路径，每个文件可包含一张或多张 PEM 证书，文件无法读取 / 无 PEM / 证书无法解析时插件加载失败并在日志中说明原因。
 - **卸载/禁用即撤销**：通过 `ctx.effect` 清理，仅移除本插件追加的证书，恢复原默认 CA 列表。
 
+## 兼容性
+
+- `engines.dsh`：`^0.2.2-rc.1 || ^0.3.0-rc.1`（Node.js 24+）。支持 DSH 0.2.2 系列（含 `0.2.2-rc.5`）与 0.3.0 系列；`0.4.0` 及以上的预发布/正式版不在本版本的支持范围内。
+- 在 DSH 0.2.2-rc.5 所用的 cordis 4.1.0 下已验证：插件挂载为 active、`insecureSkipVerify` 生效并在卸载时恢复环境变量、非法配置使插件加载失败、日志输出正常。0.2.2 使用 OpenSSL 3.5 的 primary runtime Node，而不是 Electron 的 BoringSSL 栈；两种运行时都在本包支持范围内。
+- 不要求精确版本豁免。安装时 DSH 只检查本包的 `engines.dsh`，不会因版本不符被跳过。
+
 ## 安装
 
 ### 方式一：DSH 插件管理（推荐）

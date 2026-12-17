@@ -94,6 +94,12 @@ Then configure the absolute path of `server.crt`. Option C: switch to a publicly
 - **No Config schema export**: zero dependencies; configured via `config.certificates` (absolute paths) in the profile override row. Each file may contain one or more PEM certificates. Unreadable file / no PEM / unparsable certificate fails plugin load with a clear error.
 - **Disable or uninstall revokes**: `ctx.effect` cleanup removes only the certificates this plugin added, restoring the previous default CA list.
 
+## Compatibility
+
+- `engines.dsh`: `^0.2.2-rc.1 || ^0.3.0-rc.1` (Node.js 24+). Supports the DSH 0.2.2 line (including `0.2.2-rc.5`) and the 0.3.0 line; `0.4.0` prereleases and final releases are outside this version's supported range.
+- Verified under cordis 4.1.0, which DSH 0.2.2-rc.5 uses: the plugin mounts active, `insecureSkipVerify` takes effect and restores the environment variable on dispose, invalid config makes the plugin load fail, and logging works. DSH 0.2.2's primary runtime is plain Node with OpenSSL 3.5 rather than Electron's BoringSSL stack; both runtimes are supported by this package.
+- No exact-version exemption is required. During install DSH checks only this package's `engines.dsh`, so it is not skipped for version mismatch.
+
 ## Install
 
 ### Option 1: DSH plugin manager (recommended)
